@@ -27,10 +27,19 @@ struct GLPipeline : Moveable<GLPipeline> {
     int                               shadercache;
     String                            shadercachedir;
     GLuint                            curprogram;
+    Size                              viewsize;
     GLuint                            fboid;
     GLuint                            fbotex;
     GLuint                            fbodepth;
     Size                              fbosize;
+    GLuint                            msaafbo;
+    GLuint                            msaacolor;
+    GLuint                            msaadepth;
+    int                               fbosamples;
+    GLuint                            postfbo;
+    GLuint                            posttex;
+    GLuint                            postdepth;
+    Size                              postsize;
     GLuint                            quadvao;
     GLuint                            quadvbo;
                                       
@@ -48,8 +57,12 @@ struct GLPipeline : Moveable<GLPipeline> {
     void                              Init();
     void                              Begin(Size viewsize);
     void                              End(Size viewsize);
+    Size                              BeginOffscreen(Size viewsize, int msaa);
+    Image                             EndOffscreen(bool transparent);
     void                              Clear();
     void                              Reset();
+    bool                              HasGLResources() const;
+    void                              DestroyGL();
     bool                              IsShaderCacheEnabled() const;
     static void                       ClearDefaultShaderCache();
     void                              ClearShaderCache() const;

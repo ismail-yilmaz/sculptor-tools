@@ -9,5 +9,5 @@ file
 	Upp.png;
 
 mainconfig
-	"" = "GUI";
+	"" = "";
 

@@ -13,14 +13,42 @@ static HWND                  glmasterhwnd = nullptr;
 static HDC                   glmasterhdc = nullptr;
 static HGLRC                 glmastercontext = nullptr;
 
+static HGLRC CreateSharedGLContext(HDC hdc, HGLRC share)
+{
+	HGLRC ctx = nullptr;
+	if(WGLEW_ARB_create_context && wglCreateContextAttribsARB) {
+		const int att[] = {
+			WGL_CONTEXT_MAJOR_VERSION_ARB, 3,
+			WGL_CONTEXT_MINOR_VERSION_ARB, 3,
+			WGL_CONTEXT_PROFILE_MASK_ARB,  WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
+			0
+		};
+		ctx = wglCreateContextAttribsARB(hdc, share, att);
+	}
+	if(!ctx) {
+		ctx = wglCreateContext(hdc);
+		if(ctx && share)
+			wglShareLists(share, ctx);
+	}
+	return ctx;
+}
+
 void SculptorCtrl::MakeGLContext()
 {
 	ONCELOCK {
+		WNDCLASSA wc;
+		memset(&wc, 0, sizeof(wc));
+		wc.style         = CS_OWNDC;
+		wc.lpfnWndProc   = DefWindowProcA;
+		wc.hInstance     = GetModuleHandleA(nullptr);
+		wc.lpszClassName = "SculptorGLHiddenWindow";
+		RegisterClassA(&wc);
+
 		for(int pass = 0; pass < 2; pass++) {
-			HWND hwnd = CreateWindow("UPP-CLASS-W", "Fake Window",
-									WS_CAPTION | WS_SYSMENU | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+			HWND hwnd = CreateWindowA(wc.lpszClassName, "Fake Window",
+									WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
 									0, 0, 1, 1, nullptr, nullptr,
-									nullptr, nullptr);
+									wc.hInstance, nullptr);
 			if(!hwnd)
 				return;
 			
@@ -32,7 +60,7 @@ void SculptorCtrl::MakeGLContext()
 			if(pass == 0) {
 				glpfd.nSize = sizeof(glpfd);
 				glpfd.nVersion = 1;
-				glpfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_GENERIC_ACCELERATED | PFD_GENERIC_FORMAT | PFD_DOUBLEBUFFER_DONTCARE;
+				glpfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
 				glpfd.iPixelType = PFD_TYPE_RGBA;
 				glpfd.cColorBits = 32;
 				glpfd.cAlphaBits = 8;
@@ -61,8 +89,18 @@ void SculptorCtrl::MakeGLContext()
 				attr << 0;
 			
 				UINT numformats = 0;
-				if(!wglChoosePixelFormatARB(hdc, attr, nullptr, 1, &glpixelformat, &numformats) || numformats == 0)
-					return;
+				if(!wglChoosePixelFormatARB(hdc, attr, nullptr, 1, &glpixelformat, &numformats) || numformats == 0) {
+					glpfd.nSize = sizeof(glpfd);
+					glpfd.nVersion = 1;
+					glpfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+					glpfd.iPixelType = PFD_TYPE_RGBA;
+					glpfd.cColorBits = 32;
+					glpfd.cAlphaBits = 8;
+					glpfd.cDepthBits = depthbits;
+					glpfd.cStencilBits = stencilbits;
+					glpfd.iLayerType = PFD_MAIN_PLANE;
+					glpixelformat = ChoosePixelFormat(hdc, &glpfd);
+				}
 			}
 			
 			DescribePixelFormat(hdc, glpixelformat, sizeof(PIXELFORMATDESCRIPTOR), &glpfd);
@@ -73,7 +111,10 @@ void SculptorCtrl::MakeGLContext()
 				HGLRC tmprc = wglCreateContext(hdc);
 				wglMakeCurrent(hdc, tmprc);
 			
+				glewExperimental = GL_TRUE;
 				glewInit();
+				while(glGetError() != GL_NO_ERROR)
+					;
 				bool enhancedmode = glewIsSupported("GL_VERSION_2_1") != 0;
 				if(enhancedmode) {
 					wglewInit();                                 // Resolves wglChoosePixelFormatARB etc.
@@ -85,14 +126,35 @@ void SculptorCtrl::MakeGLContext()
 				ReleaseDC(hwnd, hdc);
 				DestroyWindow(hwnd);
 			
-				if(!enhancedmode)
+				if(!enhancedmode) {
+					HWND fhw = CreateWindowA(wc.lpszClassName, "Fake Window",
+					                         WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+					                         0, 0, 1, 1, nullptr, nullptr,
+					                         wc.hInstance, nullptr);
+					if(fhw) {
+						HDC fdc = ::GetDC(fhw);
+						if(fdc && SetPixelFormat(fdc, glpixelformat, &glpfd)) {
+							glmasterhwnd = fhw;
+							glmasterhdc = fdc;
+							glmastercontext = CreateSharedGLContext(fdc, nullptr);
+						}
+					}
 					break;
+				}
 			}
 			else {
 				glmasterhwnd = hwnd;
 				glmasterhdc = hdc;
-				glmastercontext = wglCreateContext(hdc);
+				glmastercontext = CreateSharedGLContext(hdc, nullptr);
 			}
+		}
+
+		if(glmasterhdc && glmastercontext && wglMakeCurrent(glmasterhdc, glmastercontext)) {
+			glewExperimental = GL_TRUE;
+			glewInit();
+			while(glGetError() != GL_NO_ERROR)
+				;
+			wglMakeCurrent(nullptr, nullptr);
 		}
 	}
 }
@@ -118,11 +180,8 @@ void SculptorCtrl::GLPane::State(int reason)
 		HWND hwnd = GetHWND();
 		SculptorCtrl::CreateContext();
 		HDC hdc = GetDC(hwnd);
-		if(SetPixelFormat(hdc, glpixelformat, &glpfd)) {
-			glcontext = wglCreateContext(hdc);
-			if(glcontext && glmastercontext)
-				wglShareLists(glmastercontext, glcontext);
-		}
+		if(SetPixelFormat(hdc, glpixelformat, &glpfd))
+			glcontext = CreateSharedGLContext(hdc, glmastercontext);
 		ReleaseDC(hwnd, hdc);
 	}
 	else
@@ -181,7 +240,19 @@ void SculptorCtrl::GLPane::Pen(Point p, const PenInfo& pen, dword keyflags)
 
 void SculptorCtrl::ExecuteGL(Event<> gl, bool swapbuffers)
 {
-	pane.ExecuteGL(gl, swapbuffers);
+	if(pane.GetHWND()) {
+		pane.ExecuteGL(gl, swapbuffers);
+		return;
+	}
+
+	CreateContext();
+	if(!glmasterhdc || !glmastercontext)
+		return;
+
+	wglMakeCurrent(glmasterhdc, glmastercontext);
+	gl();
+	glFlush();
+	wglMakeCurrent(nullptr, nullptr);
 }
 
 #endif

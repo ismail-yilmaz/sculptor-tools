@@ -1,17 +1,19 @@
 class GLScene {
 public:
-	
-	enum class Overlay {
-		TopLeft,
-		TopCenter,
-		TopRight,
-		Center,
-		BottomLeft,
-		BottomCenter,
-		BottomRight,
-	};
-	
+    
+    enum class Overlay {
+        TopLeft,
+        TopCenter,
+        TopRight,
+        Center,
+        BottomLeft,
+        BottomCenter,
+        BottomRight,
+    };
+    
     GLScene(GLPipeline& pipeline);
+
+    Size          GetSize() const;
 
     GLScene&      Cull(bool b = true);
     bool          IsCulling() const;
@@ -55,10 +57,11 @@ public:
     GLScene&      AddLight(const Point3D& dir, const RGBA& color);
     void          ClearLights();
 
-    GLScene& AddOverlay(const Point& pos, const Image& img, Overlay align = Overlay::TopLeft, float z = -1e9f);
-    GLScene& AddOverlay(int x, int y, const Image& img, Overlay align = Overlay::TopLeft, float z = -1e9f);
-    GLScene& AddOverlay(const Point3D& pos, Size viewsize, const Image& img, Overlay align = Overlay::Center, bool ztest = true);
-    GLScene& AddOverlay(float x, float y, float z, Size viewsize, const Image& img, Overlay align = Overlay::Center, bool ztest = true);
+    GLScene&      AddOverlay(const Point& pos, const Image& img, Overlay align = Overlay::TopLeft, float z = -1e9f);
+    GLScene&      AddOverlay(int x, int y, const Image& img, Overlay align = Overlay::TopLeft, float z = -1e9f);
+    GLScene&      AddOverlay(const Point3D& pos, Size viewsize, const Image& img, Overlay align = Overlay::Center, bool ztest = true);
+    GLScene&      AddOverlay(float x, float y, float z, Size viewsize, const Image& img, Overlay align = Overlay::Center, bool ztest = true);
+    GLScene&      AddOverlay(const Point3D& pos, const Image& img, Overlay align = Overlay::Center, bool ztest = true);
     void          ClearOverlays();
 
     static Ray3D  ScreenToRay(Point p, Size viewsize, const MatrixGL& projection, const MatrixGL& modelview);

@@ -4,7 +4,7 @@
 #include <CtrlCore/CtrlCore.h>
 #include <Xform3D/Xform3D.h>
 
-#if defined(GUI_X11) || defined(GUI_GTK)
+#ifdef PLATFORM_POSIX
 #define Time    XTime
 #define Font    XFont
 #define Display XDisplay
@@ -23,7 +23,7 @@
 
 #include <GL/gl.h>
 
-#if defined(GUI_X11) || defined(GUI_GTK)
+#ifdef PLATFORM_POSIX
 #include <GL/glx.h>
 #undef Status
 #undef Picture
@@ -44,7 +44,7 @@ public:
 
     SculptorCtrl();
     SculptorCtrl(int depthbits, int stencilbits = 8, bool doublebuffer = true, int samples = 0);
-    virtual ~SculptorCtrl()                              {}
+    virtual ~SculptorCtrl();
 
     static void   SetDepthBits(int bits)                 { depthbits = bits; }
     static void   SetStencilBits(int bits)               { stencilbits = bits; }
@@ -65,12 +65,18 @@ public:
     void          ClearShaderCache() const                 { glpipeline.ClearShaderCache(); }
 
     static void   CreateContext();
-    static Size   CurrentViewport()                      { return currentviewport; }
+    static Size   CurrentViewport()                        { return currentviewport; }
     static void   SetCurrentViewport();
 
     virtual Image MouseEvent(int event, Point p, int zdelta, dword keyflags) override;
-    SculptorCtrl& RedirectMouse(Ctrl *target)            { mousetarget = target; return *this; }
+    SculptorCtrl& RedirectMouse(Ctrl *target)              { mousetarget = target; return *this; }
     void          ExecuteGL(Event<> gl, bool swapbuffers = false);
+
+    Size          GetRenderSize() const                    { return Nvl(glpipeline.viewsize, GetSize()); }
+    static Size   SizeFromDPI(double widthmm, double heightmm, int dpi = 300);
+    Image         RenderToImage(Size sz, bool transparent = false, int msaa = 4, int supersample = 1);
+    Image         RenderToImage(int cx, int cy, bool transparent = false, int msaa = 4, int supersample = 1) { return RenderToImage(Size(cx, cy), transparent, msaa, supersample); }
+    Image         RenderToPrintImage(double widthmm, double heightmm, int dpi = 300, bool transparent = true, int msaa = 8, int supersample = 2);
 
     void          SetShader(const String& name, const String& vshader, const String& fshader);
     void          SetShader(const String& name, const String& vshader, const String& fshader, bool cache);
@@ -86,15 +92,18 @@ public:
 	void          RemoveTexture(int64 tid);
 	void          ClearTextures();
 
-    virtual void  InitScene()                            { WhenInitScene();    }
-    void          ClearScene()                           { glpipeline.Clear(); }
-    virtual void  Render(GLScene& scene)                 { WhenRender(scene);  }
+    virtual void  InitScene()                              { WhenInitScene();    }
+    SculptorCtrl& InitScene(Event<> cb)                    { WhenInitScene = cb; initialized = false; return *this; }
+    void          ClearScene()                             { glpipeline.Clear(); }
+    virtual void  Render(GLScene& scene)                   { WhenRender(scene);  }
+    SculptorCtrl& Render(Event<GLScene&> cb)               { WhenRender = cb;    return *this; }
     
     Event<>         WhenInitScene;
     Event<GLScene&> WhenRender;
 
 private:
     static void   MakeGLContext();
+    void          InitPipeline();
     void          DoRender();
     void          Init();
 
@@ -111,7 +120,7 @@ private:
 
 #ifdef PLATFORM_WIN32
 public:
-    void          Refresh()                              { pane.Refresh(); }
+    void          Refresh()                                { pane.Refresh(); }
     
 private:
     struct GLPane : DHCtrl {
@@ -119,8 +128,8 @@ private:
         SculptorCtrl *ctrl;
         HGLRC      glcontext = NULL;
 
-        GLPane()                                         { NoWantFocus(); }
-        ~GLPane()                                        { Destroy(); }
+        GLPane()                                           { NoWantFocus(); }
+        ~GLPane()                                          { Destroy(); }
 
         virtual void    State(int reason) final;
         virtual LRESULT WindowProc(UINT message, WPARAM wParam, LPARAM lParam) final;

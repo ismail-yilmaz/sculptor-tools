@@ -46,6 +46,14 @@ GLPipeline.&]
 the camera. Enabled by default. Returns `*this for method chaining.&]
 [s3; &]
 [s4; &]
+[s5;:Upp`:`:GLScene`:`:GetSize`(`)const: Size [* GetSize]() [@(0.0.255) const]&]
+[s2;%% [%- Returns the active viewport dimensions in pixels, matching 
+][%-C^topic`:`/`/CtrlCore`/src`/Ctrl`_en`-us`#Ctrl`:`:GetSize`(`)const^ Ctrl`::GetSi
+ze()][%-  in GUI mode and the offscreen target size during ][%-C^topic`:`/`/SculptorCtrl`/src`/Upp`_SculptorCtrl`_en`-us`#Upp`:`:SculptorCtrl`:`:RenderToImage`(Size`,bool`,int`,int`)^ R
+enderToImage()][%-  / ][%-C^topic`:`/`/SculptorCtrl`/src`/Upp`_SculptorCtrl`_en`-us`#Upp`:`:SculptorCtrl`:`:RenderToPrintImage`(double`,double`,int`,bool`,int`,int`)^ R
+enderToPrintImage()].&]
+[s3; &]
+[s4; &]
 [s5;:Upp`:`:GLScene`:`:IsCulling`(`)const: [@(0.0.255) bool] [* IsCulling]() 
 [@(0.0.255) const]&]
 [s2;%% Returns true if backface culling is enabled.&]

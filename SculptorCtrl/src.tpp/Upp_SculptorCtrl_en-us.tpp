@@ -14,14 +14,16 @@ topic "SculptorCtrl";
 [s3; &]
 [s1;:Upp`:`:SculptorCtrl: [@(0.0.255)3 class][3  ][*3 SculptorCtrl][3  ][@(0.0.255)3 :][3  
 ][@(0.0.255)3 public][3  Ctrl]&]
-[s2;~~~2464;%% This class provides a hardware`-accelerated 3D rendering 
-widget that embeds a programmable OpenGL viewport into U`+`+ 
-applications. As the GPU`-backed counterpart to the Sculptor 
-software rasterizer, it handles the underlying OpenGL context 
-and framebuffers through a standard API. This provides the necessary 
-infrastructure to construct 3D scenes, manage custom GLSL shaders, 
-and apply instance`-bound post`-processing effects directly within 
-a standard desktop UI control.&]
+[s2; This class provides a hardware`-accelerated 3D rendering component 
+for U`+`+ applications, supporting both interactive OpenGL viewports 
+and headless offscreen rendering. As the GPU`-backed counterpart 
+to the Sculptor software rasterizer, it manages the underlying 
+OpenGL context and framebuffers through a unified API that operates 
+inside standard desktop UI controls as well as windowless console 
+applications. This provides the necessary infrastructure to construct 
+3D scenes, manage custom GLSL shaders, apply instance`-bound 
+post`-processing effects, and render high`-DPI multisampled images 
+directly to memory.&]
 [s3; &]
 [ {{10000F(128)G(128)@1 [s0;%% [* Constructor detail]]}}&]
 [s3; &]
@@ -254,6 +256,21 @@ the [^topic`:`/`/SculptorCtrl`/src`/Upp`_SculptorCtrl`_en`-us`#Upp`:`:SculptorCt
 henInitScene] event.&]
 [s3; &]
 [s4; &]
+[s5;:Upp`:`:SculptorCtrl`:`:InitScene`(Event`): SculptorCtrl[@(0.0.255) `&] 
+[* InitScene](Event<> [*@3 cb])&]
+[s2; Assigns [C^topic`:`/`/SculptorCtrl`/src`/Upp`_SculptorCtrl`_en`-us`#Upp`:`:SculptorCtrl`:`:WhenInitScene^ W
+henInitScene ][C `= ][*@3 cb], marks the pipeline uninitialized so 
+the callback runs with an active OpenGL context before the next 
+render pass, and returns [C `*this] for method chaining.&]
+[s3; &]
+[s4; &]
+[s5;:Upp`:`:SculptorCtrl`:`:WhenInitScene: Event<> [* WhenInitScene]&]
+[s2;%% Triggered during the ctrl`'s initialization phase. Bind this 
+event to load models, generate textures, or compile shaders as 
+an alternative to overriding [^topic`:`/`/SculptorCtrl`/src`/Upp`_SculptorCtrl`_en`-us`#Upp`:`:SculptorCtrl`:`:InitScene`(`)^ I
+nitScene()].&]
+[s3; &]
+[s4; &]
 [s5;:Upp`:`:SculptorCtrl`:`:ClearScene`(`): [@(0.0.255) void] [* ClearScene]()&]
 [s2;%% Clears all internal pipeline states and buffered rendering 
 data.&]
@@ -267,11 +284,10 @@ it invokes the [^topic`:`/`/SculptorCtrl`/src`/Upp`_SculptorCtrl`_en`-us`#Upp`:`
 henRender] event.&]
 [s3; &]
 [s4; &]
-[s5;:Upp`:`:SculptorCtrl`:`:WhenInitScene: Event<> [* WhenInitScene]&]
-[s2;%% Triggered during the ctrl`'s initialization phase. Bind this 
-event to load models, generate textures, or compile shaders as 
-an alternative to overriding [^topic`:`/`/SculptorCtrl`/src`/Upp`_SculptorCtrl`_en`-us`#Upp`:`:SculptorCtrl`:`:InitScene`(`)^ I
-nitScene()].&]
+[s5;:Upp`:`:SculptorCtrl`:`:Render`(Event`): SculptorCtrl[@(0.0.255) `&] 
+[* Render](Event<GLScene[@(0.0.255) `&]> [*@3 cb])&]
+[s2;%% Assigns [^topic`:`/`/SculptorCtrl`/src`/Upp`_SculptorCtrl`_en`-us`#Upp`:`:SculptorCtrl`:`:WhenRender^ W
+henRender] `= [%-*@3 cb ]and returns `*this for method chaining.&]
 [s3; &]
 [s4; &]
 [s5;:Upp`:`:SculptorCtrl`:`:WhenRender: Event<GLScene[@(0.0.255) `&]> 
@@ -279,5 +295,56 @@ nitScene()].&]
 [s2;%% Triggered every frame. Bind this event to issue rendering 
 commands to the GLScene as an alternative to overriding [^topic`:`/`/SculptorCtrl`/src`/Upp`_SculptorCtrl`_en`-us`#Upp`:`:SculptorCtrl`:`:Render`(GLScene`&`)^ R
 ender()].&]
+[s3; &]
+[s4; &]
+[s5;:Upp`:`:SculptorCtrl`:`:GetRenderSize`(`)const: Size [* GetRenderSize]() 
+[@(0.0.255) const]&]
+[s2;%% Returns the active [/ offscreen ]render target size if set, 
+or the ctrl`'s current widget size otherwise.&]
+[s3; &]
+[s4; &]
+[s5;:Upp`:`:SculptorCtrl`:`:SizeFromDPI`(double`,double`,int`): [@(0.0.255) static] 
+Size [* SizeFromDPI]([@(0.0.255) double] [*@3 widthmm], [@(0.0.255) double] 
+[*@3 heightmm], [@(0.0.255) int] [*@3 dpi] [@(0.0.255) `=] [@3 300])&]
+[s2; Converts physical dimensions [*@3 widthmm ]and [*@3 heightmm ](in 
+millimeters) into pixel dimensions at [*@3 dpi] ([C@5 fround(mm `* 
+dpi / 25.4)]), clamped to at least [C@5 1 x 1].&]
+[s3; &]
+[s4; &]
+[s5;:Upp`:`:SculptorCtrl`:`:RenderToImage`(Size`,bool`,int`,int`): Image 
+[* RenderToImage](Size [*@3 sz], [@(0.0.255) bool] [*@3 transparent] 
+[@(0.0.255) `=] [@(0.0.255) false], [@(0.0.255) int] [*@3 msaa] [@(0.0.255) `=] 
+[@3 4], [@(0.0.255) int] [*@3 supersample] [@(0.0.255) `=] [@3 1])&]
+[s5;:Upp`:`:SculptorCtrl`:`:RenderToImage`(int`,int`,bool`,int`,int`): Image 
+[* RenderToImage]([@(0.0.255) int] [*@3 cx], [@(0.0.255) int] [*@3 cy], 
+[@(0.0.255) bool] [*@3 transparent] [@(0.0.255) `=] [@(0.0.255) false], 
+[@(0.0.255) int] [*@3 msaa] [@(0.0.255) `=] [@3 4], [@(0.0.255) int] [*@3 supersample] 
+[@(0.0.255) `=] [@3 1])&]
+[s2; Renders the scene [/ offscreen ]into an [C Image] of dimensions 
+[*@3 sz ](or [*@3 cx][%%  ]by [*@3 cy]) without requiring the control 
+to be realized in a window. Invokes [C^topic`:`/`/SculptorCtrl`/src`/Upp`_SculptorCtrl`_en`-us`#Upp`:`:SculptorCtrl`:`:InitScene`(`)^ I
+nitScene()] automatically prior to the first render if the pipeline 
+has not yet been initialized. [*@3 msaa][%%  ]sets the hardware multisample 
+count for the offscreen renderbuffer, clamped to ([C@5 1, GL`_MAX`_SAMPLES]) 
+ [*@3 supersample][%%  ]sets the supersampling factor, clamped to 
+([C@5 1, 4][C )]; the scene is rendered at [*@3 sz][C  `* ][*@3 supersample] 
+(clamped to the GPU`'s maximum renderbuffer and texture dimensions) 
+and downsampled to [/ sz] via [C Rescale]. If [*@3 transparent][%%  ]is 
+[C true], framebuffer alpha is preserved as premultiplied [C@5 IMAGE`_ALPHA]; 
+otherwise alpha is forced to [C 255] and the returned image kind 
+is [C@5 IMAGE`_OPAQUE]. Returns an empty [C Image] if [*@3 sz ]is non`-positive 
+or framebuffer allocation fails.&]
+[s3; &]
+[s4; &]
+[s5;:Upp`:`:SculptorCtrl`:`:RenderToPrintImage`(double`,double`,int`,bool`,int`,int`): I
+mage [* RenderToPrintImage]([@(0.0.255) double] [*@3 widthmm], [@(0.0.255) double] 
+[*@3 heightmm], [@(0.0.255) int] [*@3 dpi] [@(0.0.255) `=] [@3 300], [@(0.0.255) bool] 
+[*@3 transparent] [@(0.0.255) `=] [@(0.0.255) true], [@(0.0.255) int] 
+[*@3 msaa] [@(0.0.255) `=] [@3 8], [@(0.0.255) int] [*@3 supersample] [@(0.0.255) `=] 
+[@3 2])&]
+[s2; Converts physical dimensions [*@3 widthmm][%%  ]and [*@3 heightmm][%%  
+](in millimeters) to pixel dimensions at [*@3 dpi][%%  ]via [C^topic`:`/`/SculptorCtrl`/src`/Upp`_SculptorCtrl`_en`-us`#Upp`:`:SculptorCtrl`:`:SizeFromDPI`(double`,double`,int`)^ S
+izeFromDPI()] and renders the scene offscreen using [C^topic`:`/`/SculptorCtrl`/src`/Upp`_SculptorCtrl`_en`-us`#Upp`:`:SculptorCtrl`:`:RenderToImage`(Size`,bool`,int`,int`)^ R
+enderToImage()] with [*@3 transparent], [*@3 msaa], and [*@3 supersample].&]
 [s3; &]
 [s0;%% ]]

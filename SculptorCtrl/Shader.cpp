@@ -41,6 +41,7 @@ const char *scgl_def_fragment_shader = R"(
 
 	uniform sampler2D uTex;
 	uniform int uUseTex;
+	uniform int uDrawWire;
 
 	#define MAX_LIGHTS 32
 
@@ -69,6 +70,8 @@ const char *scgl_def_fragment_shader = R"(
 		}
 
 		vec3 lit = (vec3(0.2) + diffuseSum) * base.rgb;
+		if(uDrawWire != 0)
+			lit *= 0.25;
 		FragColor = vec4(min(lit, vec3(1.0)), base.a);
 	}
 

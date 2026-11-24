@@ -12,6 +12,10 @@ Size SculptorCtrl::currentviewport;
 
 extern void (*restore_gl_viewport__)();
 
+#ifdef PLATFORM_POSIX
+int64 GetHeadlessEGLContext();
+#endif
+
 SculptorCtrl::SculptorCtrl()
 {
 	Init();
@@ -24,6 +28,12 @@ SculptorCtrl::SculptorCtrl(int depthbits, int stencilbits, bool doublebuffer, in
 	SetStencilBits(stencilbits);
 	SetDoubleBuffering(doublebuffer);
 	SetMSAA(samples);
+}
+
+SculptorCtrl::~SculptorCtrl()
+{
+	if(glpipeline.HasGLResources())
+		ExecuteGL([&] { glpipeline.DestroyGL(); });
 }
 
 void SculptorCtrl::SetShader(const String& name, const String& vshader, const String& fshader)
@@ -44,19 +54,26 @@ void SculptorCtrl::AddShader(const String& name, const String& vshader, const St
 
 void SculptorCtrl::AddShader(const String& name, const String& vshader, const String& fshader, bool cache)
 {
-	GLuint newprg = glpipeline.CompileProg(vshader, fshader, cache);
-	if(!newprg)
-		return;
+	auto fn = [&] {
+		GLuint newprg = glpipeline.CompileProg(vshader, fshader, cache);
+		if(!newprg)
+			return;
 
-	int i = GLPipeline::userprograms.Find(name);
-	if(i >= 0) {
-		GLuint oldprg = GLPipeline::userprograms[i];
-		if(oldprg)
-			glDeleteProgram(oldprg);
-		GLPipeline::userprograms[i] = newprg;
-	}
+		int i = GLPipeline::userprograms.Find(name);
+		if(i >= 0) {
+			GLuint oldprg = GLPipeline::userprograms[i];
+			if(oldprg)
+				glDeleteProgram(oldprg);
+			GLPipeline::userprograms[i] = newprg;
+		}
+		else
+			GLPipeline::userprograms.Add(name, newprg);
+	};
+
+	if(GetCurrentGLContext())
+		fn();
 	else
-		GLPipeline::userprograms.Add(name, newprg);
+		ExecuteGL(fn);
 }
 
 void SculptorCtrl::RemoveShader(const String& name)
@@ -64,18 +81,35 @@ void SculptorCtrl::RemoveShader(const String& name)
 	int i = GLPipeline::userprograms.Find(name);
 	if(i >= 0) {
 		GLuint prg = GLPipeline::userprograms[i];
-		if(prg)
-			glDeleteProgram(prg);
+		if(prg) {
+			if(GetCurrentGLContext())
+				glDeleteProgram(prg);
+			else
+				ExecuteGL([=] { glDeleteProgram(prg); });
+		}
 		GLPipeline::userprograms.Remove(i);
 	}
 }
 
 void SculptorCtrl::ClearShaders()
 {
-	for(GLuint prg : GLPipeline::userprograms) {
-		if(prg)
-			glDeleteProgram(prg);
+	if(GLPipeline::userprograms.IsEmpty()) {
+		glpipeline.curprogram = 0;
+		return;
 	}
+
+	auto fn = [&] {
+		for(GLuint prg : GLPipeline::userprograms) {
+			if(prg)
+				glDeleteProgram(prg);
+		}
+	};
+
+	if(GetCurrentGLContext())
+		fn();
+	else
+		ExecuteGL(fn);
+
 	GLPipeline::userprograms.Clear();
 	glpipeline.curprogram = 0;
 }
@@ -96,19 +130,33 @@ void SculptorCtrl::SetPostProcess(const String& fsh, bool cache)
 		out vec2 vTex;
 		void main()
 		{
-		    gl_Position = vec4(aPos, 0.0, 1.0);
-		    vTex = aTex;
+			gl_Position = vec4(aPos, 0.0, 1.0);
+			vTex = aTex;
 		}
 	)";
 
-	glpipeline.postprogram = glpipeline.CompileProg(vsh, fsh, cache);
+	auto fn = [&] {
+		glpipeline.postprogram = glpipeline.CompileProg(vsh, fsh, cache);
+	};
+
+	if(GetCurrentGLContext())
+		fn();
+	else
+		ExecuteGL(fn);
 }
 
 void SculptorCtrl::ClearPostProcess()
 {
-	if(glpipeline.postprogram)
-		glDeleteProgram(glpipeline.postprogram);
+	if(!glpipeline.postprogram)
+		return;
+
+	GLuint prg = glpipeline.postprogram;
 	glpipeline.postprogram = 0;
+
+	if(GetCurrentGLContext())
+		glDeleteProgram(prg);
+	else
+		ExecuteGL([=] { glDeleteProgram(prg); });
 }
 
 void SculptorCtrl::RemoveTexture(int64 id)
@@ -116,19 +164,97 @@ void SculptorCtrl::RemoveTexture(int64 id)
 	int i = GLPipeline::texturecache.Find(id);
 	if(i >= 0) {
 		GLuint tex = GLPipeline::texturecache[i];
-		if(tex)
-			glDeleteTextures(1, &tex);
+		if(tex) {
+			if(GetCurrentGLContext())
+				glDeleteTextures(1, &tex);
+			else
+				ExecuteGL([=] { glDeleteTextures(1, &tex); });
+		}
 		GLPipeline::texturecache.Remove(i);
 	}
 }
 
 void SculptorCtrl::ClearTextures()
 {
-	for(GLuint tex : GLPipeline::texturecache) {
-		if(tex)
-			glDeleteTextures(1, &tex);
-	}
+	if(GLPipeline::texturecache.IsEmpty())
+		return;
+
+	auto fn = [&] {
+		for(GLuint tex : GLPipeline::texturecache) {
+			if(tex)
+				glDeleteTextures(1, &tex);
+		}
+	};
+
+	if(GetCurrentGLContext())
+		fn();
+	else
+		ExecuteGL(fn);
+
 	GLPipeline::texturecache.Clear();
+}
+
+Size SculptorCtrl::SizeFromDPI(double widthmm, double heightmm, int dpi)
+{
+	int cx = max(1, fround(widthmm  * dpi / 25.4));
+	int cy = max(1, fround(heightmm * dpi / 25.4));
+	return Size(cx, cy);
+}
+
+void SculptorCtrl::InitPipeline()
+{
+	if(!initialized) {
+		glpipeline.Init();
+		initialized = true;
+		InitScene();
+	}
+}
+
+Image SculptorCtrl::RenderToImage(Size sz, bool transparent, int msaa, int supersample)
+{
+	if(sz.cx <= 0 || sz.cy <= 0)
+		return Image();
+
+	int ss = clamp(supersample, 1, 4);
+	Size rsz(sz.cx * ss, sz.cy * ss);
+	Image out;
+
+	auto fn = [&] {
+		MemoryIgnoreLeaksBlock __;
+
+		InitPipeline();
+
+		Size fsz = glpipeline.BeginOffscreen(rsz, msaa);
+		if(fsz.cx <= 0 || fsz.cy <= 0)
+			return;
+
+		Size pvp = currentviewport;
+		currentviewport = fsz;
+		SetCurrentViewport();
+
+		GLScene scene(glpipeline);
+		Render(scene);
+		out = glpipeline.EndOffscreen(transparent);
+
+		currentviewport = pvp;
+		if(pvp.cx > 0 && pvp.cy > 0)
+			SetCurrentViewport();
+	};
+
+	if(GetCurrentGLContext())
+		fn();
+	else
+		ExecuteGL(fn);
+
+	if(!IsNull(out) && out.GetSize() != sz)
+		out = Rescale(out, sz);
+
+	return out;
+}
+
+Image SculptorCtrl::RenderToPrintImage(double widthmm, double heightmm, int dpi, bool transparent, int msaa, int supersample)
+{
+	return RenderToImage(SizeFromDPI(widthmm, heightmm, dpi), transparent, msaa, supersample);
 }
 
 void SculptorCtrl::DoRender()
@@ -142,11 +268,7 @@ void SculptorCtrl::DoRender()
 	currentviewport = sz;
 	SetCurrentViewport();
 
-	if(!initialized) {
-		glpipeline.Init();
-		initialized = true;
-		InitScene();
-	}
+	InitPipeline();
 
 	glEnable(GL_MULTISAMPLE);
 	glpipeline.Begin(sz);
@@ -171,7 +293,7 @@ Image SculptorCtrl::MouseEvent(int event, Point p, int zdelta, dword keyflags)
 {
 	if(mousetarget)
 		return mousetarget->MouseEvent(event, p + GetScreenView().TopLeft()
-		     - mousetarget->GetScreenView().TopLeft(), zdelta, keyflags);
+			 - mousetarget->GetScreenView().TopLeft(), zdelta, keyflags);
 	return Ctrl::MouseEvent(event, p, zdelta, keyflags);
 }
 
@@ -185,7 +307,9 @@ int64 GetCurrentGLContext()
 #ifdef PLATFORM_WIN32
 	return (int64)(intptr_t) wglGetCurrentContext();
 #else
-	return (int64)(intptr_t) glXGetCurrentContext();
+	if(GLXContext ctx = glXGetCurrentContext())
+		return (int64)(intptr_t) ctx;
+	return GetHeadlessEGLContext();
 #endif
 }
 

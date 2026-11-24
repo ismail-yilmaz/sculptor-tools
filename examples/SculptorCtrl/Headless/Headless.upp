@@ -1,0 +1,15 @@
+description "A basic OpenGL rendering example, demonstating headless rendering.\377";
+
+uses
+	SculptorCtrl,
+	CtrlCore,
+	CtrlLib;
+
+file
+	main.cpp,
+	Resources readonly separator,
+	Upp.png;
+
+mainconfig
+	"" = "";
+

@@ -9,6 +9,11 @@ GLScene::GLScene(GLPipeline& pipeline)
 {
 }
 
+Size GLScene::GetSize() const
+{
+	return glpipeline.viewsize;
+}
+
 GLScene& GLScene::Cull(bool b)
 {
 	glpipeline.culling = b;
@@ -258,6 +263,11 @@ GLScene& GLScene::AddOverlay(float x, float y, float z, Size viewsize, const Ima
 	return AddOverlay(Point3D(x, y, z), viewsize, img, align, ztest);
 }
 
+GLScene& GLScene::AddOverlay(const Point3D& pos, const Image& img, GLScene::Overlay align, bool ztest)
+{
+	return AddOverlay(pos, glpipeline.viewsize, img, align, ztest);
+}
+
 void GLScene::ClearOverlays()
 {
 	glpipeline.overlays.Clear();
@@ -341,8 +351,11 @@ void GLScene::Reset()
 
 Image GLScene::GetImage(Size sz)
 {
+	while(glGetError() != GL_NO_ERROR)
+		;
+
 	ImageBuffer ib(sz);
-	glReadPixels(0, 0, sz.cx, sz.cy, GL_BGRA_EXT, GL_UNSIGNED_BYTE, (GLvoid*) ~ib);
+	glReadPixels(0, 0, sz.cx, sz.cy, GL_BGRA, GL_UNSIGNED_BYTE, (GLvoid*) ~ib);
 
 	if(glGetError() != GL_NO_ERROR)
 		return Image();
@@ -455,7 +468,7 @@ void GLScene::Render(ModelGL& model)
 	if(glpipeline.alphablend) {
 		// Two-Pass OIT
 		glEnable(GL_BLEND);
-		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 		glDepthMask(GL_FALSE);
 		glEnable(GL_CULL_FACE);
 		glCullFace(GL_FRONT);

@@ -62,8 +62,10 @@ void SculptorCtrl::AddShader(const String& name, const String& vshader, const St
 		int i = GLPipeline::userprograms.Find(name);
 		if(i >= 0) {
 			GLuint oldprg = GLPipeline::userprograms[i];
-			if(oldprg)
+			if(oldprg) {
+				GLPipeline::InvalidateProgram(oldprg);
 				glDeleteProgram(oldprg);
+			}
 			GLPipeline::userprograms[i] = newprg;
 		}
 		else
@@ -82,6 +84,7 @@ void SculptorCtrl::RemoveShader(const String& name)
 	if(i >= 0) {
 		GLuint prg = GLPipeline::userprograms[i];
 		if(prg) {
+			GLPipeline::InvalidateProgram(prg);
 			if(GetCurrentGLContext())
 				glDeleteProgram(prg);
 			else
@@ -96,6 +99,11 @@ void SculptorCtrl::ClearShaders()
 	if(GLPipeline::userprograms.IsEmpty()) {
 		glpipeline.curprogram = 0;
 		return;
+	}
+
+	for(GLuint prg : GLPipeline::userprograms) {
+		if(prg)
+			GLPipeline::InvalidateProgram(prg);
 	}
 
 	auto fn = [&] {
@@ -152,6 +160,7 @@ void SculptorCtrl::ClearPostProcess()
 
 	GLuint prg = glpipeline.postprogram;
 	glpipeline.postprogram = 0;
+	GLPipeline::InvalidateProgram(prg);
 
 	if(GetCurrentGLContext())
 		glDeleteProgram(prg);

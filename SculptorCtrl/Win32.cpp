@@ -167,6 +167,17 @@ void SculptorCtrl::CreateContext()
 void SculptorCtrl::GLPane::Destroy()
 {
 	if(glcontext) {
+		if(ctrl) {
+			if(HWND hwnd = GetHWND()) {
+				HDC hdc = GetDC(hwnd);
+				if(hdc && wglMakeCurrent(hdc, glcontext)) {
+					ctrl->glpipeline.DestroyContextGL((int64)(intptr_t) glcontext);
+					wglMakeCurrent(nullptr, nullptr);
+				}
+				if(hdc)
+					ReleaseDC(hwnd, hdc);
+			}
+		}
 		wglDeleteContext(glcontext);
 		glcontext = nullptr;
 	}
@@ -219,7 +230,6 @@ LRESULT SculptorCtrl::GLPane::WindowProc(UINT message, WPARAM wParam, LPARAM lPa
 		HWND hwnd = GetHWND();
 		BeginPaint(hwnd, &ps);
 		ExecuteGL(ps.hdc, [&] { ctrl->DoRender(); }, ctrl->doublebuffering);
-		ReleaseDC(hwnd, ps.hdc);
 		EndPaint(hwnd, &ps);
 		return 0;
 	}

@@ -18,7 +18,14 @@ struct SortTri {
 	int   b;
 	int   c;
 	int64 tex;
-	bool operator<(const SortTri& o) const { return tex < o.tex; }
+	bool  alpha;
+
+	bool operator<(const SortTri& o) const
+	{
+		if(alpha != o.alpha)
+			return !alpha;
+		return tex < o.tex;
+	}
 };
 
 inline float Axis(const Point3D& p, int ax)
@@ -38,6 +45,169 @@ void ExpandBox(Box3D& dst, const Box3D& src)
 {
 	dst.Expand(src.lo);
 	dst.Expand(src.hi);
+}
+
+bool HasNewlineBetween(const char *a, const char *b)
+{
+	while(a < b) {
+		if(*a == '\n' || *a == '\r')
+			return true;
+		a++;
+	}
+	return false;
+}
+
+String ReadLineRest(CParser& p)
+{
+	const char *b = p.GetPtr();
+	const char *e = b;
+	while(*e && *e != '\r' && *e != '\n' && *e != '#')
+		e++;
+	String s = TrimBoth(String(b, e));
+	if(s.GetCount() >= 2 && s[0] == '"' && *s.Last() == '"')
+		s = s.Mid(1, s.GetCount() - 2);
+	p.SkipLine();
+	return s;
+}
+
+String ResolveMtlFile(const String& dir, const String& raw)
+{
+	String rel = TrimBoth(raw);
+	if(rel.GetCount() >= 2 && rel[0] == '"' && *rel.Last() == '"')
+		rel = rel.Mid(1, rel.GetCount() - 2);
+	if(rel.IsEmpty())
+		return String();
+
+	rel.Replace("\\", "/");
+	if(IsFullPath(rel)) {
+		String np = NormalizePath(rel);
+		if(FileExists(np))
+			return np;
+	}
+
+	if(!IsNull(dir)) {
+		String cand = NormalizePath(AppendFileName(dir, rel));
+		if(FileExists(cand))
+			return cand;
+
+		String fn = GetFileName(rel);
+		if(!fn.IsEmpty()) {
+			String flat = NormalizePath(AppendFileName(dir, fn));
+			if(FileExists(flat))
+				return flat;
+
+			String lfn = ToLower(fn);
+			String lstem = ToLower(GetFileTitle(fn));
+			String stemhit;
+			FindFile ff(AppendFileName(dir, "*"));
+			while(ff) {
+				if(ff.IsFile()) {
+					String nm = ff.GetName();
+					if(ToLower(nm) == lfn)
+						return ff.GetPath();
+					if(stemhit.IsEmpty() && ToLower(GetFileTitle(nm)) == lstem) {
+						String ext = ToLower(GetFileExt(nm));
+						if(findarg(ext, ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".gif", ".tif", ".tiff") >= 0)
+							stemhit = ff.GetPath();
+					}
+				}
+				ff.Next();
+			}
+			if(!stemhit.IsEmpty())
+				return stemhit;
+		}
+	}
+
+	return IsFullPath(rel) ? NormalizePath(rel) : rel;
+}
+
+RGBA ParseMtlColor(CParser& p)
+{
+	if(!p.IsDouble())
+		return White();
+	double r = p.ReadDouble();
+	double g = p.IsDouble() ? p.ReadDouble() : r;
+	double b = p.IsDouble() ? p.ReadDouble() : r;
+	return {
+		(byte) clamp(fround(r * 255.0), 0, 255),
+		(byte) clamp(fround(g * 255.0), 0, 255),
+		(byte) clamp(fround(b * 255.0), 0, 255),
+		255
+	};
+}
+
+String ParseMtlTexturePath(CParser& p, const String& dir)
+{
+	while(p.Char('-')) {
+		if(!p.IsId())
+			break;
+		String opt = ToLower(p.ReadId());
+		if(findarg(opt, "s", "o", "t", "mm") >= 0) {
+			while(p.IsDouble())
+				p.ReadDouble();
+		}
+		else
+		if(findarg(opt, "bm", "boost", "texres") >= 0) {
+			if(p.IsDouble())
+				p.ReadDouble();
+		}
+		else
+		if(p.IsId())
+			p.ReadId();
+	}
+
+	return ResolveMtlFile(dir, ReadLineRest(p));
+}
+
+Image ApplyAlphaMask(const Image& base, const Image& mask)
+{
+	if(IsNull(mask))
+		return base;
+
+	if(IsNull(base)) {
+		Size sz = mask.GetSize();
+		if(sz.cx <= 0 || sz.cy <= 0)
+			return Image();
+
+		ImageBuffer ib(sz);
+		const RGBA *s = ~mask;
+		RGBA *d = ~ib;
+		int n = sz.cx * sz.cy;
+		for(int i = 0; i < n; i++) {
+			byte a = (byte)((s[i].r * 77 + s[i].g * 150 + s[i].b * 29) >> 8);
+			d[i] = { 255, 255, 255, a };
+		}
+		ib.SetKind(IMAGE_ALPHA);
+		return ib;
+	}
+
+	Size sz = base.GetSize();
+	if(sz.cx <= 0 || sz.cy <= 0)
+		return base;
+
+	Image m = mask.GetSize() == sz ? mask : Rescale(mask, sz);
+	if(IsNull(m))
+		return base;
+
+	bool premul = base.GetKind() == IMAGE_ALPHA;
+	ImageBuffer ib(sz);
+	const RGBA *s = ~base;
+	const RGBA *k = ~m;
+	RGBA *d = ~ib;
+	int n = sz.cx * sz.cy;
+	for(int i = 0; i < n; i++) {
+		byte a = (byte)((k[i].r * 77 + k[i].g * 150 + k[i].b * 29) >> 8);
+		if(premul && s[i].a > 0) {
+			byte r = (byte) min(255, (s[i].r * 255 + s[i].a / 2) / s[i].a);
+			byte g = (byte) min(255, (s[i].g * 255 + s[i].a / 2) / s[i].a);
+			byte b = (byte) min(255, (s[i].b * 255 + s[i].a / 2) / s[i].a);
+			d[i] = { r, g, b, (byte)((s[i].a * a + 127) / 255) };
+		}
+		else
+			d[i] = { s[i].r, s[i].g, s[i].b, (byte)((s[i].a * a + 127) / 255) };
+	}
+	ib.SetKind(IMAGE_ALPHA);
+	return ib;
 }
 
 int BuildBvhNode(Vector<ModelGL::Bvh3::Node>& nodes, Vector<int>& indices, const Vector<Box3D>& tb,
@@ -167,6 +337,26 @@ int BuildBvhNode(Vector<ModelGL::Bvh3::Node>& nodes, Vector<int>& indices, const
 
 }
 
+ModelGL::Material::Material()
+: ambient(Color(51, 51, 51))
+, diffuse(White())
+, specular(Black())
+, shininess(0.0f)
+, alpha(1.0f)
+, illum(2)
+, hasd(false)
+, textureid(0)
+{
+}
+
+RGBA ModelGL::Material::GetColor() const
+{
+	byte a = (byte) clamp(fround(alpha * 255.0f), 0, 255);
+	if((textureid != 0 || !IsNull(texture)) && diffuse.r == 0 && diffuse.g == 0 && diffuse.b == 0)
+		return { 255, 255, 255, a };
+	return  { diffuse.r, diffuse.g, diffuse.b, a };
+}
+
 void ModelGL::Bvh3::Clear()
 {
 	nodes.Clear();
@@ -244,6 +434,7 @@ ModelGL::Triangle::Triangle(int pa, int pb, int pc)
 
 ModelGL::ModelGL()
 : defaultcolor(White())
+, hasalpha(false)
 , compiled(false)
 , vertexbuffer(0)
 , indexbuffer(0)
@@ -257,9 +448,10 @@ ModelGL::~ModelGL()
 
 void ModelGL::Clear()
 {
-	for(GLuint vao : vaos) {
-		if(vao)
-			glDeleteVertexArrays(1, &vao);
+	if(int64 ctx = GetCurrentGLContext()) {
+		int i = vaos.Find(ctx);
+		if(i >= 0 && vaos[i])
+			glDeleteVertexArrays(1, &vaos[i]);
 	}
 
 	if(vertexbuffer)
@@ -277,12 +469,15 @@ void ModelGL::Clear()
 	triangles.Clear();
 	textures.Clear();
 	bvh.Clear();
+	hasalpha = false;
 	compiled = false;
 }
 
 ModelGL& ModelGL::AddVertex(const Vertex& v)
 {
 	vertices.Add(v);
+	if(v.color.a < 255)
+		hasalpha = true;
 	bvh.Invalidate();
 	compiled = false;
 	return *this;
@@ -315,6 +510,8 @@ ModelGL& ModelGL::AddPlane(const Rectf& r, int64 tid)
 		vert.texcoord = Pointf(u, v);
 		vert.color    = defaultcolor;
 		vert.textureid = tid;
+		if(vert.color.a < 255)
+			hasalpha = true;
 	};
 
 	addv(r.left,  r.bottom, 0.0f, 0.0f);
@@ -367,7 +564,7 @@ ModelGL& ModelGL::AddBox(const Box3D& box, int64 tid)
 ModelGL& ModelGL::AddSphere(float radius, int slices, int stacks, int64 tid)
 {
 	int v0 = vertices.GetCount();
-	
+
 	for(int i = 0; i <= stacks; i++) {
 		float lat = (float) M_PI * i / stacks;
 		float sinlat = sin(lat);
@@ -386,7 +583,7 @@ ModelGL& ModelGL::AddSphere(float radius, int slices, int stacks, int64 tid)
 			v.texcoord = Pointf((float) j / slices, (float) i / stacks);
 			v.color = defaultcolor;
 			v.textureid = tid;
-			
+
 			AddVertex(v);
 		}
 	}
@@ -394,7 +591,7 @@ ModelGL& ModelGL::AddSphere(float radius, int slices, int stacks, int64 tid)
 	for(int i = 0; i < stacks; i++) {
 		for(int j = 0; j < slices; j++) {
 			int nextj = j + 1;
-			
+
 			int id0 = v0 + i * (slices + 1) + j;
 			int id1 = v0 + (i + 1) * (slices + 1) + j;
 			int id2 = v0 + (i + 1) * (slices + 1) + nextj;
@@ -404,7 +601,7 @@ ModelGL& ModelGL::AddSphere(float radius, int slices, int stacks, int64 tid)
 			AddTriangle(id0, id2, id3);
 		}
 	}
-	
+
 	return *this;
 }
 
@@ -627,10 +824,10 @@ void ModelGL::Compile()
 	if(compiled)
 		return;
 
-	for(int i = 0; i < vaos.GetCount(); i++) {
-		GLuint vao = vaos[i];
-		if(vao)
-			glDeleteVertexArrays(1, &vao);
+	if(int64 ctx = GetCurrentGLContext()) {
+		int i = vaos.Find(ctx);
+		if(i >= 0 && vaos[i])
+			glDeleteVertexArrays(1, &vaos[i]);
 	}
 	vaos.Clear();
 
@@ -647,13 +844,17 @@ void ModelGL::Compile()
 		const Image& img = textures[i];
 
 		if(img.IsEmpty())
-			continue; // Prevent OpenGL crash on empty images
+			continue;
 
 		if(GLPipeline::texturecache.Find(id) < 0) {
 			GLuint tid;
 			glGenTextures(1, &tid);
 			glBindTexture(GL_TEXTURE_2D, tid);
-			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, img.GetWidth(), img.GetHeight(), 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, ~img);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, img.GetWidth(), img.GetHeight(), 0, GL_BGRA, GL_UNSIGNED_BYTE, ~img);
 			glGenerateMipmap(GL_TEXTURE_2D);
 			GLPipeline::texturecache.Add(id, tid);
 		}
@@ -690,7 +891,11 @@ void ModelGL::Compile()
 		s.a = t.a;
 		s.b = t.b;
 		s.c = t.c;
-		s.tex = vertices[s.a].textureid;
+		const Vertex& va = vertices[s.a];
+		s.tex = va.textureid;
+		s.alpha = va.color.a < 255
+			|| vertices[s.b].color.a < 255
+			|| vertices[s.c].color.a < 255;
 	}
 
 	Sort(tri);
@@ -699,24 +904,26 @@ void ModelGL::Compile()
 	id.Reserve(tri.GetCount() * 3);
 
 	int64 ctex = -1;
-	int bid = -1; // Safely track the index instead of a dangling pointer
+	bool  calpha = false;
+	int   bid = -1;
 
 	for(const SortTri& tr : tri) {
-		if(tr.tex != ctex) {
+		if(bid < 0 || tr.tex != ctex || tr.alpha != calpha) {
 			ctex = tr.tex;
+			calpha = tr.alpha;
 			batches.Add();
 			bid = batches.GetCount() - 1;
 			batches[bid].textureid = ctex;
 			batches[bid].offset = id.GetCount();
 			batches[bid].count = 0;
+			batches[bid].alpha = calpha;
 		}
 
 		id.Add(tr.a);
 		id.Add(tr.b);
 		id.Add(tr.c);
 
-		if(bid >= 0)
-			batches[bid].count += 3;
+		batches[bid].count += 3;
 	}
 
 	glGenBuffers(1, &indexbuffer);
@@ -731,26 +938,156 @@ void ModelGL::Compile()
 	GetVAO();
 }
 
-bool LoadModel(ModelGL& model, const String& data)
+bool LoadMtl(VectorMap<String, ModelGL::Material>& materials, const String& data, const String& basedir)
+{
+	if(data.IsEmpty())
+		return false;
+
+	StringStream ss(data);
+	VectorMap<String, Image> texcache;
+	ModelGL::Material *cur = nullptr;
+	String acc;
+
+	auto loadtex = [&](const String& tp) -> Image {
+		if(tp.IsEmpty())
+			return Image();
+		int ci = texcache.Find(tp);
+		if(ci >= 0)
+			return texcache[ci];
+		Image img = StreamRaster::LoadFileAny(tp);
+		texcache.Add(tp, img);
+		return img;
+	};
+
+	while(!ss.IsEof()) {
+		String ln = TrimBoth(ss.GetLine());
+		if(ln.IsEmpty() || ln[0] == '#')
+			continue;
+
+		if(ln.EndsWith("\\")) {
+			ln.Trim(ln.GetCount() - 1);
+			acc << ln << ' ';
+			continue;
+		}
+
+		if(!acc.IsEmpty()) {
+			acc << ln;
+			ln = pick(acc);
+		}
+
+		try {
+			CParser p(ln);
+			p.NoSkipComments();
+			if(!p.IsId())
+				continue;
+
+			String key = ToLower(p.ReadId());
+			if(key == "newmtl") {
+				String nm = ReadLineRest(p);
+				cur = nm.IsEmpty() ? nullptr : &materials.GetAdd(nm);
+			}
+			else
+			if(!cur)
+				continue;
+			else
+			if(key == "kd")
+				cur->diffuse = ParseMtlColor(p);
+			else
+			if(key == "ka")
+				cur->ambient = ParseMtlColor(p);
+			else
+			if(key == "ks")
+				cur->specular = ParseMtlColor(p);
+			else
+			if(key == "ns" && p.IsDouble())
+				cur->shininess = (float) p.ReadDouble();
+			else
+			if(key == "d") {
+				p.Id("halo");
+				if(p.IsDouble()) {
+					cur->alpha = clamp((float) p.ReadDouble(), 0.0f, 1.0f);
+					cur->hasd = true;
+				}
+			}
+			else
+			if(key == "tr" && p.IsDouble()) {
+				float tr = clamp((float) p.ReadDouble(), 0.0f, 1.0f);
+				if(!cur->hasd && tr > 0.0f && tr < 1.0f)
+					cur->alpha = 1.0f - tr;
+			}
+			else
+			if(key == "illum" && p.IsInt()) {
+				cur->illum = p.ReadInt();
+				if(findarg(cur->illum, 4, 6, 7, 9) >= 0 && cur->alpha >= 1.0f)
+					cur->alpha = 0.5f;
+			}
+			else
+			if(key == "map_kd")
+				cur->texture = loadtex(ParseMtlTexturePath(p, basedir));
+			else
+			if(key == "map_d" || key == "map_opacity")
+				cur->alphamask = loadtex(ParseMtlTexturePath(p, basedir));
+		}
+		catch(const CParser::Error& e) {
+			LLOG("MTL parsing error: " << e);
+		}
+	}
+
+	for(int i = 0; i < materials.GetCount(); i++) {
+		ModelGL::Material& m = materials[i];
+		if(!IsNull(m.alphamask))
+			m.texture = ApplyAlphaMask(m.texture, m.alphamask);
+	}
+
+	return true;
+}
+
+bool LoadMtlFromFile(VectorMap<String, ModelGL::Material>& materials, const String& path)
+{
+	return LoadMtl(materials, LoadFile(path), GetFileFolder(path));
+}
+
+bool LoadModel(ModelGL& model, const String& data, const String& basedir)
 {
 	if(data.IsEmpty())
 		return false;
 
 	model.Clear();
 
+	int est = max(data.GetCount() / 48, 64);
 	Vector<Point3D> p;
 	Vector<Pointf>  t;
 	Vector<Point3D> n;
+	p.Reserve(est);
+	t.Reserve(est);
+	n.Reserve(est);
+	model.vertices.Reserve(est * 2);
+	model.triangles.Reserve(est);
+
+	VectorMap<String, ModelGL::Material> mat;
+
+	RGBA  col = model.defaultcolor;
+	int64 tex = 0;
+	bool  hasnormals = false;
 
 	CParser parser(data);
+	parser.NoSkipComments();
 	parser.SkipSpaces();
 
 	try {
 		while(!parser.IsEof()) {
+			const char *lp = parser.GetPtr();
+			if(parser.Id("v")) {
+				float x = (float) parser.ReadDouble();
+				float y = (float) parser.ReadDouble();
+				float z = (float) parser.ReadDouble();
+				p.Add(Point3D(x, y, z));
+			}
+			else
 			if(parser.Id("vt")) {
 				float x = (float) parser.ReadDouble();
 				float y = (float) parser.ReadDouble();
-				t.Add(Pointf(x, y));
+				t.Add(Pointf(x, 1.0f - y));
 			}
 			else
 			if(parser.Id("vn")) {
@@ -758,13 +1095,6 @@ bool LoadModel(ModelGL& model, const String& data)
 				float y = (float) parser.ReadDouble();
 				float z = (float) parser.ReadDouble();
 				n.Add(Point3D(x, y, z));
-			}
-			else
-			if(parser.Id("v")) {
-				float x = (float) parser.ReadDouble();
-				float y = (float) parser.ReadDouble();
-				float z = (float) parser.ReadDouble();
-				p.Add(Point3D(x, y, z));
 			}
 			else
 			if(parser.Id("f")) {
@@ -784,7 +1114,8 @@ bool LoadModel(ModelGL& model, const String& data)
 					}
 
 					ModelGL::Vertex v;
-					v.color = model.defaultcolor;
+					v.color = col;
+					v.textureid = tex;
 
 					int i = (vi < 0) ? p.GetCount() + vi : vi - 1;
 					if(i >= 0 && i < p.GetCount())
@@ -792,26 +1123,61 @@ bool LoadModel(ModelGL& model, const String& data)
 
 					if(ti != -1) {
 						i = (ti < 0) ? t.GetCount() + ti : ti - 1;
-						if(i >= 0 && i < t.GetCount()) {
+						if(i >= 0 && i < t.GetCount())
 							v.texcoord = t[i];
-							v.textureid = 0;
-						}
 					}
 
 					if(ni != -1) {
 						i = (ni < 0) ? n.GetCount() + ni : ni - 1;
-						if(i >= 0 && i < n.GetCount())
+						if(i >= 0 && i < n.GetCount()) {
 							v.normal = n[i];
+							hasnormals = true;
+						}
 					}
 
 					int ii = model.vertices.GetCount();
 					model.vertices.Add(v);
+					if(v.color.a < 255)
+						model.hasalpha = true;
 					fv.Add(ii);
 				}
 
 				if(fv.GetCount() >= 3) {
 					for(int i = 1; i < fv.GetCount() - 1; i++)
 						model.AddTriangle(fv[0], fv[i + 1], fv[i]);
+				}
+			}
+			else
+			if(parser.Id("usemtl")) {
+				String nm = HasNewlineBetween(lp, parser.GetPtr()) ? String() : ReadLineRest(parser);
+				int mi = nm.IsEmpty() ? -1 : mat.Find(nm);
+				if(mi >= 0) {
+					ModelGL::Material& m = mat[mi];
+					if(m.textureid == 0 && !IsNull(m.texture))
+						m.textureid = model.AddTexture(m.texture);
+					col = m.GetColor();
+					tex = m.textureid;
+				}
+				else {
+					col = model.defaultcolor;
+					tex = 0;
+				}
+			}
+			else
+			if(parser.Id("mtllib")) {
+				String mf = HasNewlineBetween(lp, parser.GetPtr()) ? String() : ReadLineRest(parser);
+				if(!mf.IsEmpty()) {
+					String rp = ResolveMtlFile(basedir, mf);
+					if(FileExists(rp))
+						LoadMtlFromFile(mat, rp);
+					else {
+						Vector<String> parts = Split(mf, ' ');
+						for(const String& part : parts) {
+							String sp = ResolveMtlFile(basedir, part);
+							if(FileExists(sp))
+								LoadMtlFromFile(mat, sp);
+						}
+					}
 				}
 			}
 			else
@@ -823,12 +1189,30 @@ bool LoadModel(ModelGL& model, const String& data)
 		return false;
 	}
 
+	if(!hasnormals && !model.triangles.IsEmpty()) {
+		for(const ModelGL::Triangle& tr : model.triangles) {
+			const Point3D& p0 = model.vertices[tr.a].position;
+			const Point3D& p1 = model.vertices[tr.b].position;
+			const Point3D& p2 = model.vertices[tr.c].position;
+			Point3D fn = (p1 - p0) % (p2 - p0);
+			model.vertices[tr.a].normal += fn;
+			model.vertices[tr.b].normal += fn;
+			model.vertices[tr.c].normal += fn;
+		}
+		for(ModelGL::Vertex& v : model.vertices) {
+			if(v.normal.Squared() > 1e-12f)
+				v.normal = v.normal.Normalized();
+			else
+				v.normal = Point3D(0.0f, 1.0f, 0.0f);
+		}
+	}
+
 	return true;
 }
 
 bool LoadModelFromFile(ModelGL& model, const String& path)
 {
-	return LoadModel(model, LoadFile(path));
+	return LoadModel(model, LoadFile(path), GetFileFolder(path));
 }
 
 }

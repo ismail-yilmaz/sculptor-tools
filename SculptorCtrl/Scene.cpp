@@ -386,39 +386,60 @@ void GLScene::Render(ModelGL& model)
 	GLuint prog = glpipeline.curprogram ? glpipeline.curprogram : glpipeline.defprogram;
 	glUseProgram(prog);
 
-	glUniformMatrix4fv(glGetUniformLocation(prog, "uModelView"), 1, GL_FALSE, &glpipeline.modelview.x.x);
-	glUniformMatrix4fv(glGetUniformLocation(prog, "uProjection"), 1, GL_FALSE, &glpipeline.projection.x.x);
+	const GLPipeline::ProgUniforms& pu = GLPipeline::GetProgUniforms(prog);
 
-	MatrixGL nmat = glpipeline.modelview.Inverse();
-	glUniformMatrix4fv(glGetUniformLocation(prog, "uNormalMatrix"), 1, GL_TRUE, &nmat.x.x);
+	if(pu.umodelview >= 0)
+		glUniformMatrix4fv(pu.umodelview, 1, GL_FALSE, &glpipeline.modelview.x.x);
+	if(pu.uprojection >= 0)
+		glUniformMatrix4fv(pu.uprojection, 1, GL_FALSE, &glpipeline.projection.x.x);
 
-	int lightcount = min(glpipeline.lights.GetCount(), 32);
-	glUniform1i(glGetUniformLocation(prog, "uLightCount"), lightcount);
-
-	for(int i = 0; i < lightcount; i++) {
-		String dnm = Format("uLightDir[%d]", i);
-		String cnm = Format("uLightCol[%d]", i);
-		glUniform3f(glGetUniformLocation(prog, ~dnm), glpipeline.lights[i].dir.x, glpipeline.lights[i].dir.y, glpipeline.lights[i].dir.z);
-		glUniform4f(glGetUniformLocation(prog, ~cnm), glpipeline.lights[i].color.r / 255.f, glpipeline.lights[i].color.g / 255.f, glpipeline.lights[i].color.b / 255.f, 1.0f);
+	if(pu.unormalmatrix >= 0) {
+		MatrixGL nmat = glpipeline.modelview.Inverse();
+		glUniformMatrix4fv(pu.unormalmatrix, 1, GL_TRUE, &nmat.x.x);
 	}
 
-	for(const auto& [key, val] : ~glpipeline.floats)
-		glUniform1f(glGetUniformLocation(prog, ~key), val);
+	int lightcount = min(glpipeline.lights.GetCount(), 32);
+	if(pu.ulightcount >= 0)
+		glUniform1i(pu.ulightcount, lightcount);
 
-	for(const auto& [key, pt] : ~glpipeline.vec3s)
-		glUniform3f(glGetUniformLocation(prog, ~key), pt.x, pt.y, pt.z);
+	for(int i = 0; i < lightcount; i++) {
+		if(pu.ulightdir[i] >= 0)
+			glUniform3f(pu.ulightdir[i], glpipeline.lights[i].dir.x, glpipeline.lights[i].dir.y, glpipeline.lights[i].dir.z);
+		if(pu.ulightcol[i] >= 0)
+			glUniform4f(pu.ulightcol[i], glpipeline.lights[i].color.r / 255.f, glpipeline.lights[i].color.g / 255.f, glpipeline.lights[i].color.b / 255.f, 1.0f);
+	}
 
-	for(const auto& [key, c] : ~glpipeline.rgbas)
-		glUniform4f(glGetUniformLocation(prog, ~key), c.r / 255.f, c.g / 255.f, c.b / 255.f, c.a / 255.f);
+	for(const auto& [key, val] : ~glpipeline.floats) {
+		GLint loc = GLPipeline::GetCustomUniform(prog, key);
+		if(loc >= 0)
+			glUniform1f(loc, val);
+	}
+
+	for(const auto& [key, pt] : ~glpipeline.vec3s) {
+		GLint loc = GLPipeline::GetCustomUniform(prog, key);
+		if(loc >= 0)
+			glUniform3f(loc, pt.x, pt.y, pt.z);
+	}
+
+	for(const auto& [key, c] : ~glpipeline.rgbas) {
+		GLint loc = GLPipeline::GetCustomUniform(prog, key);
+		if(loc >= 0)
+			glUniform4f(loc, c.r / 255.f, c.g / 255.f, c.b / 255.f, c.a / 255.f);
+	}
+
+	if(pu.utex >= 0)
+		glUniform1i(pu.utex, 0);
 
 	glBindVertexArray(model.GetVAO());
 
-	GLint utx = glGetUniformLocation(prog, "uUseTex");
-	GLint dwr = glGetUniformLocation(prog, "uDrawWire");
+	GLint utx = pu.uusetex;
+	GLint dwr = pu.udrawwire;
 
 	// Reusable draw loop for handling multi-pass execution
-	auto draw = [&]() {
+	auto draw = [&](bool alphapass, bool allbatches) {
 		for(const ModelGL::Batch& b : model.batches) {
+			if(!allbatches && b.alpha != alphapass)
+				continue;
 			bool usetex = false;
 			if(b.textureid != 0) {
 				if(int i = GLPipeline::texturecache.Find(b.textureid); i >= 0) {
@@ -444,7 +465,7 @@ void GLScene::Render(ModelGL& model)
 	if(!shading && !wireframe)
 		shading = true;
 
-	auto dps = [&]() {
+	auto dps = [&](bool alphapass, bool allbatches) {
 		if(shading) { // Pass 1: Solid shading
 			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 			if(wireframe) {
@@ -453,7 +474,7 @@ void GLScene::Render(ModelGL& model)
 			}
 			if(dwr >= 0)
 				glUniform1i(dwr, 0);
-			draw();
+			draw(alphapass, allbatches);
 			if(wireframe)
 				glDisable(GL_POLYGON_OFFSET_FILL);
 		}
@@ -461,7 +482,7 @@ void GLScene::Render(ModelGL& model)
 			glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
 			if(dwr >= 0)
 				glUniform1i(dwr, 1);
-			draw();
+			draw(alphapass, allbatches);
 		}
 	};
 
@@ -472,20 +493,43 @@ void GLScene::Render(ModelGL& model)
 		glDepthMask(GL_FALSE);
 		glEnable(GL_CULL_FACE);
 		glCullFace(GL_FRONT);
-		dps(); // Pass 1: Inner geometry
+		dps(false, true); // Pass 1: Inner geometry
 		glCullFace(GL_BACK);
-		dps(); // Pass 2: Outer geometry
+		dps(false, true); // Pass 2: Outer geometry
 		glDepthMask(GL_TRUE);
+		glDisable(GL_BLEND);
+		if(!glpipeline.culling)
+			glDisable(GL_CULL_FACE);
 	}
 	else {
 		glDisable(GL_BLEND);
+		glDepthMask(GL_TRUE);
 		if(glpipeline.culling) {
 			glEnable(GL_CULL_FACE);
 			glCullFace(GL_BACK);
 		}
 		else
 			glDisable(GL_CULL_FACE);
-		dps();
+		dps(false, false);
+
+		if(model.HasTransparency()) {
+			glEnable(GL_BLEND);
+			glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+			glDepthMask(GL_FALSE);
+			if(glpipeline.culling) {
+				glEnable(GL_CULL_FACE);
+				glCullFace(GL_FRONT);
+				dps(true, false);
+				glCullFace(GL_BACK);
+				dps(true, false);
+			}
+			else {
+				glDisable(GL_CULL_FACE);
+				dps(true, false);
+			}
+			glDepthMask(GL_TRUE);
+			glDisable(GL_BLEND);
+		}
 	}
 
 	// Restore safe default polygon mode state

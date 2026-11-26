@@ -6,10 +6,75 @@ namespace Upp {
 
 GLuint GLPipeline::defprogram = 0;
 GLuint GLPipeline::postprogram = 0;
+GLuint GLPipeline::overlayprog = 0;
+GLuint GLPipeline::overlayvbo = 0;
 VectorMap<String, GLuint> GLPipeline::userprograms;
 VectorMap<int64, GLuint> GLPipeline::texturecache;
+VectorMap<GLuint, GLPipeline::ProgUniforms> GLPipeline::progcache;
 bool GLPipeline::defaultshadercache = false;
 String GLPipeline::defaultshadercachedir;
+
+GLPipeline::ProgUniforms::ProgUniforms()
+{
+	for(int i = 0; i < 32; i++) {
+		ulightdir[i] = -1;
+		ulightcol[i] = -1;
+	}
+}
+
+const GLPipeline::ProgUniforms& GLPipeline::GetProgUniforms(GLuint prog)
+{
+	int i = progcache.Find(prog);
+	if(i >= 0)
+		return progcache[i];
+
+	ProgUniforms& pu = progcache.Add(prog);
+	if(!prog)
+		return pu;
+
+	pu.umodelview    = glGetUniformLocation(prog, "uModelView");
+	pu.uprojection   = glGetUniformLocation(prog, "uProjection");
+	pu.unormalmatrix = glGetUniformLocation(prog, "uNormalMatrix");
+	pu.ulightcount   = glGetUniformLocation(prog, "uLightCount");
+	pu.uusetex       = glGetUniformLocation(prog, "uUseTex");
+	pu.udrawwire     = glGetUniformLocation(prog, "uDrawWire");
+	pu.utex          = glGetUniformLocation(prog, "uTex");
+
+	for(int j = 0; j < 32; j++) {
+		pu.ulightdir[j] = glGetUniformLocation(prog, ~Format("uLightDir[%d]", j));
+		pu.ulightcol[j] = glGetUniformLocation(prog, ~Format("uLightCol[%d]", j));
+	}
+
+	return pu;
+}
+
+GLint GLPipeline::GetCustomUniform(GLuint prog, const String& name)
+{
+	if(!prog)
+		return -1;
+
+	int pi = progcache.Find(prog);
+	if(pi < 0) {
+		GetProgUniforms(prog);
+		pi = progcache.Find(prog);
+	}
+
+	ProgUniforms& pu = progcache[pi];
+	int ci = pu.custom.Find(name);
+	if(ci >= 0)
+		return pu.custom[ci];
+
+	GLint loc = glGetUniformLocation(prog, ~name);
+	pu.custom.Add(name, loc);
+	return loc;
+}
+
+void GLPipeline::InvalidateProgram(GLuint prog)
+{
+	int i = progcache.Find(prog);
+	if(i >= 0)
+		progcache.Remove(i);
+}
 
 namespace {
 
@@ -127,44 +192,48 @@ GLuint LoadProgram(Stream& s)
 #endif
 }
 
-void SyncColorTarget(GLuint& fbo, GLuint& tex, GLuint& depth, Size& cursz, Size reqsz)
+bool SyncColorTarget(GLuint& fbo, bool& dirty, GLuint& tex, GLuint& depth, Size& cursz, Size reqsz)
 {
-	if(cursz == reqsz && fbo)
-		return;
+	bool needtex = (cursz != reqsz || !tex || !depth);
+	if(!needtex && fbo && !dirty)
+		return false;
 
-	if(fbo)
-		glDeleteFramebuffers(1, &fbo);
-	
-	if(tex)
-		glDeleteTextures(1, &tex);
-	
-	if(depth)
-		glDeleteRenderbuffers(1, &depth);
+	if(needtex) {
+		if(tex)
+			glDeleteTextures(1, &tex);
 
-	glGenFramebuffers(1, &fbo);
+		if(depth)
+			glDeleteRenderbuffers(1, &depth);
+
+		glGenTextures(1, &tex);
+		glBindTexture(GL_TEXTURE_2D, tex);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, reqsz.cx, reqsz.cy, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+		glGenRenderbuffers(1, &depth);
+		glBindRenderbuffer(GL_RENDERBUFFER, depth);
+		glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, reqsz.cx, reqsz.cy);
+
+		cursz = reqsz;
+	}
+
+	if(!fbo)
+		glGenFramebuffers(1, &fbo);
+
 	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-
-	glGenTextures(1, &tex);
-	glBindTexture(GL_TEXTURE_2D, tex);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, reqsz.cx, reqsz.cy, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
-
-	glGenRenderbuffers(1, &depth);
-	glBindRenderbuffer(GL_RENDERBUFFER, depth);
-	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, reqsz.cx, reqsz.cy);
 	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
-
-	cursz = reqsz;
+	dirty = false;
+	return needtex;
 }
 
 void DrawFullscreenQuad(GLuint& quadvao, GLuint& quadvbo)
 {
-	if(!quadvao) {
-		float qd[] = {
+	if(!quadvbo) {
+		static const float qd[] = {
 			-1.0f,  1.0f,  0.0f, 1.0f,
 			-1.0f, -1.0f,  0.0f, 0.0f,
 			 1.0f, -1.0f,  1.0f, 0.0f,
@@ -172,15 +241,21 @@ void DrawFullscreenQuad(GLuint& quadvao, GLuint& quadvbo)
 			 1.0f, -1.0f,  1.0f, 0.0f,
 			 1.0f,  1.0f,  1.0f, 1.0f
 		};
-		glGenVertexArrays(1, &quadvao);
 		glGenBuffers(1, &quadvbo);
-		glBindVertexArray(quadvao);
 		glBindBuffer(GL_ARRAY_BUFFER, quadvbo);
 		glBufferData(GL_ARRAY_BUFFER, sizeof(qd), qd, GL_STATIC_DRAW);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+	}
+
+	if(!quadvao) {
+		glGenVertexArrays(1, &quadvao);
+		glBindVertexArray(quadvao);
+		glBindBuffer(GL_ARRAY_BUFFER, quadvbo);
 		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*) 0);
 		glEnableVertexAttribArray(0);
 		glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
 		glEnableVertexAttribArray(2);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
 		glBindVertexArray(0);
 	}
 
@@ -189,7 +264,26 @@ void DrawFullscreenQuad(GLuint& quadvao, GLuint& quadvbo)
 	glBindVertexArray(0);
 }
 
-void RenderOverlays(const Vector<GLPipeline::OverlayItem>& overlays, Size viewsize, bool bilinear, bool culling)
+void UploadPostUniforms(GLuint prog, const GLPipeline& pl)
+{
+	for(const auto& [key, val] : ~pl.floats) {
+		GLint loc = GLPipeline::GetCustomUniform(prog, key);
+		if(loc >= 0)
+			glUniform1f(loc, val);
+	}
+	for(const auto& [key, pt] : ~pl.vec3s) {
+		GLint loc = GLPipeline::GetCustomUniform(prog, key);
+		if(loc >= 0)
+			glUniform3f(loc, pt.x, pt.y, pt.z);
+	}
+	for(const auto& [key, c] : ~pl.rgbas) {
+		GLint loc = GLPipeline::GetCustomUniform(prog, key);
+		if(loc >= 0)
+			glUniform4f(loc, c.r / 255.f, c.g / 255.f, c.b / 255.f, c.a / 255.f);
+	}
+}
+
+void RenderOverlays(const Vector<GLPipeline::OverlayItem>& overlays, GLuint& overlayvao, Size viewsize, bool bilinear, bool culling)
 {
 	if(overlays.IsEmpty() || viewsize.cx <= 0 || viewsize.cy <= 0)
 		return;
@@ -211,16 +305,21 @@ void RenderOverlays(const Vector<GLPipeline::OverlayItem>& overlays, Size viewsi
 	glEnable(GL_BLEND);
 	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
-	static GLuint overlayprog = 0;
-	if(!overlayprog) {
+	static GLint utex = -1;
+	static GLint urect = -1;
+	static GLint uz = -1;
+
+	if(!GLPipeline::overlayprog) {
 		constexpr const char* vsrc = R"(
 				#version 150 core
-				in vec3 aPos; // Upgraded to vec3
+				in vec2 aPos;
 				in vec2 aTex;
+				uniform vec4 uRect;
+				uniform float uZ;
 				out vec2 vTex;
 				void main()
 				{
-					gl_Position = vec4(aPos, 1.0); // Honors the Z coordinate
+					gl_Position = vec4(uRect.xy + aPos * uRect.zw, uZ, 1.0);
 					vTex = aTex;
 				}
 		)";
@@ -241,20 +340,57 @@ void RenderOverlays(const Vector<GLPipeline::OverlayItem>& overlays, Size viewsi
 		glShaderSource(fs, 1, &fsrc, nullptr);
 		glCompileShader(fs);
 
-		overlayprog = glCreateProgram();
-		glAttachShader(overlayprog, vs);
-		glAttachShader(overlayprog, fs);
-		glBindAttribLocation(overlayprog, 0, "aPos");
-		glBindAttribLocation(overlayprog, 1, "aTex");
-		glLinkProgram(overlayprog);
+		GLPipeline::overlayprog = glCreateProgram();
+		glAttachShader(GLPipeline::overlayprog, vs);
+		glAttachShader(GLPipeline::overlayprog, fs);
+		glBindAttribLocation(GLPipeline::overlayprog, 0, "aPos");
+		glBindAttribLocation(GLPipeline::overlayprog, 1, "aTex");
+		glLinkProgram(GLPipeline::overlayprog);
 
 		glDeleteShader(vs);
 		glDeleteShader(fs);
+
+		utex  = glGetUniformLocation(GLPipeline::overlayprog, "uTex");
+		urect = glGetUniformLocation(GLPipeline::overlayprog, "uRect");
+		uz    = glGetUniformLocation(GLPipeline::overlayprog, "uZ");
 	}
 
-	glUseProgram(overlayprog);
+	if(!GLPipeline::overlayvbo) {
+		static const float qd[] = {
+			0.0f, 1.0f,  0.0f, 1.0f,
+			0.0f, 0.0f,  0.0f, 0.0f,
+			1.0f, 0.0f,  1.0f, 0.0f,
+			0.0f, 1.0f,  0.0f, 1.0f,
+			1.0f, 0.0f,  1.0f, 0.0f,
+			1.0f, 1.0f,  1.0f, 1.0f
+		};
+		glGenBuffers(1, &GLPipeline::overlayvbo);
+		glBindBuffer(GL_ARRAY_BUFFER, GLPipeline::overlayvbo);
+		glBufferData(GL_ARRAY_BUFFER, sizeof(qd), qd, GL_STATIC_DRAW);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+	}
+
+	if(!overlayvao) {
+		glGenVertexArrays(1, &overlayvao);
+		glBindVertexArray(overlayvao);
+		glBindBuffer(GL_ARRAY_BUFFER, GLPipeline::overlayvbo);
+		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*) 0);
+		glEnableVertexAttribArray(0);
+		glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
+		glEnableVertexAttribArray(1);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+		glBindVertexArray(0);
+	}
+
+	glUseProgram(GLPipeline::overlayprog);
 	glActiveTexture(GL_TEXTURE0);
-	glUniform1i(glGetUniformLocation(overlayprog, "uTex"), 0);
+	if(utex >= 0)
+		glUniform1i(utex, 0);
+
+	glBindVertexArray(overlayvao);
+
+	float invx = 2.0f / viewsize.cx;
+	float invy = 2.0f / viewsize.cy;
 
 	for(int idx : ord) {
 		const GLPipeline::OverlayItem& ov = overlays[idx];
@@ -282,41 +418,24 @@ void RenderOverlays(const Vector<GLPipeline::OverlayItem>& overlays, Size viewsi
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
 		Size isz = ov.img.GetSize();
-		float x0 = (2.0f * ov.pos.x / viewsize.cx) - 1.0f;
-		float y0 = 1.0f - (2.0f * ov.pos.y / viewsize.cy);
-		float x1 = (2.0f * (ov.pos.x + isz.cx) / viewsize.cx) - 1.0f;
-		float y1 = 1.0f - (2.0f * (ov.pos.y + isz.cy) / viewsize.cy);
+		float x0 = ov.pos.x * invx - 1.0f;
+		float y0 = 1.0f - ov.pos.y * invy;
+		float w  = isz.cx * invx;
+		float h  = -isz.cy * invy;
 		float z  = clamp(ov.z, -1.0f, 1.0f);
 
-		float vertices[] = {
-			x0, y1, z,  0.0f, 1.0f,
-			x0, y0, z,  0.0f, 0.0f,
-			x1, y0, z,  1.0f, 0.0f,
-			x0, y1, z,  0.0f, 1.0f,
-			x1, y0, z,  1.0f, 0.0f,
-			x1, y1, z,  1.0f, 1.0f
-		};
-
-		GLuint vao, vbo;
-		glGenVertexArrays(1, &vao);
-		glGenBuffers(1, &vbo);
-		glBindVertexArray(vao);
-		glBindBuffer(GL_ARRAY_BUFFER, vbo);
-		glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STREAM_DRAW);
-
-		glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)0);
-		glEnableVertexAttribArray(0);
-		glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(3 * sizeof(float)));
-		glEnableVertexAttribArray(1);
+		if(urect >= 0)
+			glUniform4f(urect, x0, y0, w, h);
+		if(uz >= 0)
+			glUniform1f(uz, z);
 
 		glDrawArrays(GL_TRIANGLES, 0, 6);
-
-		glBindVertexArray(0);
-		glDeleteVertexArrays(1, &vao);
-		glDeleteBuffers(1, &vbo);
 	}
 
+	glBindVertexArray(0);
 	glUseProgram(0);
+	glDisable(GL_BLEND);
+	glDepthFunc(GL_LESS);
 	glDepthMask(GL_TRUE); // Restore depth mask
 	glEnable(GL_DEPTH_TEST);
 
@@ -330,19 +449,16 @@ GLPipeline::GLPipeline()
 : shadercache(Null)
 , curprogram(0)
 , viewsize(0, 0)
-, fboid(0)
 , fbotex(0)
 , fbodepth(0)
 , fbosize(0, 0)
-, msaafbo(0)
 , msaacolor(0)
 , msaadepth(0)
+, msaasize(0, 0)
 , fbosamples(0)
-, postfbo(0)
 , posttex(0)
 , postdepth(0)
 , postsize(0, 0)
-, quadvao(0)
 , quadvbo(0)
 , culling(true)
 , wireframe(false)
@@ -363,61 +479,72 @@ GLPipeline::~GLPipeline()
 
 bool GLPipeline::HasGLResources() const
 {
-	return fboid
+	return !ctxobjects.IsEmpty()
 	    || fbotex
 	    || fbodepth
-		|| msaafbo
 		|| msaacolor
 		|| msaadepth
-		|| postfbo
 		|| posttex
 		|| postdepth
-		|| quadvao
 		|| quadvbo;
+}
+
+void GLPipeline::DestroyContextGL(int64 ctx)
+{
+	int i = ctxobjects.Find(ctx);
+	if(i < 0)
+		return;
+
+	ContextObjects& co = ctxobjects[i];
+	if(co.fboid)
+		glDeleteFramebuffers(1, &co.fboid);
+	if(co.msaafbo)
+		glDeleteFramebuffers(1, &co.msaafbo);
+	if(co.postfbo)
+		glDeleteFramebuffers(1, &co.postfbo);
+	if(co.quadvao)
+		glDeleteVertexArrays(1, &co.quadvao);
+	if(co.overlayvao)
+		glDeleteVertexArrays(1, &co.overlayvao);
+
+	ctxobjects.Remove(i);
 }
 
 void GLPipeline::DestroyGL()
 {
-	if(fboid)
-		glDeleteFramebuffers(1, &fboid);
-	
+	if(int64 ctx = GetCurrentGLContext())
+		DestroyContextGL(ctx);
+
 	if(fbotex)
 		glDeleteTextures(1, &fbotex);
 	
 	if(fbodepth)
 		glDeleteRenderbuffers(1, &fbodepth);
 
-	if(msaafbo)
-		glDeleteFramebuffers(1, &msaafbo);
-	
 	if(msaacolor)
 		glDeleteRenderbuffers(1, &msaacolor);
 	
 	if(msaadepth)
 		glDeleteRenderbuffers(1, &msaadepth);
 
-	if(postfbo)
-		glDeleteFramebuffers(1, &postfbo);
-	
 	if(posttex)
 		glDeleteTextures(1, &posttex);
 	
 	if(postdepth)
 		glDeleteRenderbuffers(1, &postdepth);
 
-	if(quadvao)
-		glDeleteVertexArrays(1, &quadvao);
-	
 	if(quadvbo)
 		glDeleteBuffers(1, &quadvbo);
 
-	fboid = fbotex = fbodepth = 0;
+	ctxobjects.Clear();
+	fbotex = fbodepth = 0;
 	fbosize = Size(0, 0);
-	msaafbo = msaacolor = msaadepth = 0;
+	msaacolor = msaadepth = 0;
+	msaasize = Size(0, 0);
 	fbosamples = 0;
-	postfbo = posttex = postdepth = 0;
+	posttex = postdepth = 0;
 	postsize = Size(0, 0);
-	quadvao = quadvbo = 0;
+	quadvbo = 0;
 }
 
 void GLPipeline::Init()
@@ -457,29 +584,40 @@ void GLPipeline::Begin(Size sz)
 	overlays.Clear();
 
 	if(postprogram) {
-		SyncColorTarget(fboid, fbotex, fbodepth, fbosize, sz);
-		glBindFramebuffer(GL_FRAMEBUFFER, fboid);
+		int64 ctx = GetCurrentGLContext();
+		ContextObjects& co = ctxobjects.GetAdd(ctx);
+		if(SyncColorTarget(co.fboid, co.fbodirty, fbotex, fbodepth, fbosize, sz)) {
+			for(ContextObjects& o : ctxobjects)
+				if(&o != &co && o.fboid)
+					o.fbodirty = true;
+		}
+		glBindFramebuffer(GL_FRAMEBUFFER, co.fboid);
 	}
 }
 
 void GLPipeline::End(Size sz)
 {
+	int64 ctx = GetCurrentGLContext();
+	ContextObjects& co = ctxobjects.GetAdd(ctx);
+
 	if(postprogram) {
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		glDisable(GL_DEPTH_TEST);
+		glDisable(GL_BLEND);
 		glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
 		glUseProgram(postprogram);
 
+		const ProgUniforms& pu = GetProgUniforms(postprogram);
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, fbotex);
-		glUniform1i(glGetUniformLocation(postprogram, "uTex"), 0);
+		if(pu.utex >= 0)
+			glUniform1i(pu.utex, 0);
 
-		for(const auto& [key, val] : ~floats)
-			glUniform1f(glGetUniformLocation(postprogram, key), val);
+		UploadPostUniforms(postprogram, *this);
 
-		DrawFullscreenQuad(quadvao, quadvbo);
+		DrawFullscreenQuad(co.quadvao, quadvbo);
 		glUseProgram(0);
 	}
 
@@ -487,15 +625,15 @@ void GLPipeline::End(Size sz)
 		if(sz.cx <= 0 || sz.cy <= 0)
 			return;
 
-		if(postprogram && fboid) {
-			glBindFramebuffer(GL_READ_FRAMEBUFFER, fboid);
+		if(postprogram && co.fboid) {
+			glBindFramebuffer(GL_READ_FRAMEBUFFER, co.fboid);
 			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
 			glBlitFramebuffer(0, 0, sz.cx, sz.cy, 0, 0, sz.cx, sz.cy, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
 			glBindFramebuffer(GL_FRAMEBUFFER, 0);
 			glGetError();
 		}
 
-		RenderOverlays(overlays, sz, bilinear, culling);
+		RenderOverlays(overlays, co.overlayvao, sz, bilinear, culling);
 	}
 }
 
@@ -511,13 +649,19 @@ Size GLPipeline::BeginOffscreen(Size sz, int msaa)
 		sz.cy = max(1, (int)(sz.cy * s));
 	}
 
-	bool resized = (fbosize != sz);
 	viewsize = sz;
 	modelview = MatrixGL::Identity();
 	modelviewstack.Clear();
 	overlays.Clear();
 
-	SyncColorTarget(fboid, fbotex, fbodepth, fbosize, sz);
+	int64 ctx = GetCurrentGLContext();
+	ContextObjects& co = ctxobjects.GetAdd(ctx);
+
+	if(SyncColorTarget(co.fboid, co.fbodirty, fbotex, fbodepth, fbosize, sz)) {
+		for(ContextObjects& o : ctxobjects)
+			if(&o != &co && o.fboid)
+				o.fbodirty = true;
+	}
 	if(glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 		return Size(0, 0);
 
@@ -526,51 +670,57 @@ Size GLPipeline::BeginOffscreen(Size sz, int msaa)
 	int smp = clamp(msaa, 1, max(1, maxsmp));
 
 	if(smp > 1) {
-		if(!msaafbo || fbosamples != smp || resized) {
-			if(msaafbo)
-				glDeleteFramebuffers(1, &msaafbo);
-			
+		bool needmsaa = (!msaacolor || !msaadepth || fbosamples != smp || msaasize != sz);
+		if(needmsaa) {
 			if(msaacolor)
 				glDeleteRenderbuffers(1, &msaacolor);
-			
 			if(msaadepth)
 				glDeleteRenderbuffers(1, &msaadepth);
-			
-			msaafbo = msaacolor = msaadepth = 0;
-
-			glGenFramebuffers(1, &msaafbo);
-			glBindFramebuffer(GL_FRAMEBUFFER, msaafbo);
 
 			glGenRenderbuffers(1, &msaacolor);
 			glBindRenderbuffer(GL_RENDERBUFFER, msaacolor);
 			glRenderbufferStorageMultisample(GL_RENDERBUFFER, smp, GL_RGBA8, sz.cx, sz.cy);
-			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, msaacolor);
 
 			glGenRenderbuffers(1, &msaadepth);
 			glBindRenderbuffer(GL_RENDERBUFFER, msaadepth);
 			glRenderbufferStorageMultisample(GL_RENDERBUFFER, smp, GL_DEPTH24_STENCIL8, sz.cx, sz.cy);
+
+			msaasize = sz;
+			fbosamples = smp;
+			co.msaadirty = true;
+			for(ContextObjects& o : ctxobjects)
+				if(&o != &co && o.msaafbo)
+					o.msaadirty = true;
+		}
+
+		if(!co.msaafbo || co.msaadirty) {
+			if(!co.msaafbo)
+				glGenFramebuffers(1, &co.msaafbo);
+			glBindFramebuffer(GL_FRAMEBUFFER, co.msaafbo);
+			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, msaacolor);
 			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, msaadepth);
+			co.msaadirty = false;
 
 			if(glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-				glDeleteFramebuffers(1, &msaafbo);
+				glDeleteFramebuffers(1, &co.msaafbo);
 				glDeleteRenderbuffers(1, &msaacolor);
 				glDeleteRenderbuffers(1, &msaadepth);
-				msaafbo = msaacolor = msaadepth = 0;
+				co.msaafbo = msaacolor = msaadepth = 0;
+				msaasize = Size(0, 0);
 				smp = 1;
+				fbosamples = 1;
 			}
-
-			fbosamples = smp;
 		}
 	}
 
-	if(smp > 1 && msaafbo) {
+	if(smp > 1 && co.msaafbo) {
 		glEnable(GL_MULTISAMPLE);
-		glBindFramebuffer(GL_FRAMEBUFFER, msaafbo);
+		glBindFramebuffer(GL_FRAMEBUFFER, co.msaafbo);
 	}
 	else {
 		fbosamples = 1;
 		glDisable(GL_MULTISAMPLE);
-		glBindFramebuffer(GL_FRAMEBUFFER, fboid);
+		glBindFramebuffer(GL_FRAMEBUFFER, co.fboid);
 	}
 
 	return sz;
@@ -579,23 +729,33 @@ Size GLPipeline::BeginOffscreen(Size sz, int msaa)
 Image GLPipeline::EndOffscreen(bool transparent)
 {
 	Size sz = fbosize;
-	if(sz.cx <= 0 || sz.cy <= 0 || !fboid)
+	int64 ctx = GetCurrentGLContext();
+	int ci = ctxobjects.Find(ctx);
+	if(sz.cx <= 0 || sz.cy <= 0 || ci < 0)
 		return Image();
 
-	if(fbosamples > 1 && msaafbo) {
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, msaafbo);
-		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboid);
+	ContextObjects& co = ctxobjects[ci];
+	if(!co.fboid)
+		return Image();
+
+	if(fbosamples > 1 && co.msaafbo) {
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, co.msaafbo);
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, co.fboid);
 		glBlitFramebuffer(0, 0, sz.cx, sz.cy, 0, 0, sz.cx, sz.cy, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
-		glBindFramebuffer(GL_FRAMEBUFFER, fboid);
+		glBindFramebuffer(GL_FRAMEBUFFER, co.fboid);
 	}
 
-	GLuint targetfbo = fboid;
+	GLuint targetfbo = co.fboid;
 
 	if(postprogram) {
-		SyncColorTarget(postfbo, posttex, postdepth, postsize, sz);
-		targetfbo = postfbo;
+		if(SyncColorTarget(co.postfbo, co.postdirty, posttex, postdepth, postsize, sz)) {
+			for(ContextObjects& o : ctxobjects)
+				if(&o != &co && o.postfbo)
+					o.postdirty = true;
+		}
+		targetfbo = co.postfbo;
 
-		glBindFramebuffer(GL_FRAMEBUFFER, postfbo);
+		glBindFramebuffer(GL_FRAMEBUFFER, co.postfbo);
 		glDisable(GL_DEPTH_TEST);
 		glDisable(GL_BLEND);
 		glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
@@ -604,27 +764,28 @@ Image GLPipeline::EndOffscreen(bool transparent)
 
 		glUseProgram(postprogram);
 
+		const ProgUniforms& pu = GetProgUniforms(postprogram);
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, fbotex);
-		glUniform1i(glGetUniformLocation(postprogram, "uTex"), 0);
+		if(pu.utex >= 0)
+			glUniform1i(pu.utex, 0);
 
-		for(const auto& [key, val] : ~floats)
-			glUniform1f(glGetUniformLocation(postprogram, key), val);
+		UploadPostUniforms(postprogram, *this);
 
-		DrawFullscreenQuad(quadvao, quadvbo);
+		DrawFullscreenQuad(co.quadvao, quadvbo);
 		glUseProgram(0);
 
 		if(!overlays.IsEmpty()) {
-			glBindFramebuffer(GL_READ_FRAMEBUFFER, fboid);
-			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, postfbo);
+			glBindFramebuffer(GL_READ_FRAMEBUFFER, co.fboid);
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, co.postfbo);
 			glBlitFramebuffer(0, 0, sz.cx, sz.cy, 0, 0, sz.cx, sz.cy, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-			glBindFramebuffer(GL_FRAMEBUFFER, postfbo);
+			glBindFramebuffer(GL_FRAMEBUFFER, co.postfbo);
 		}
 	}
 
 	if(!overlays.IsEmpty()) {
 		glBindFramebuffer(GL_FRAMEBUFFER, targetfbo);
-		RenderOverlays(overlays, sz, bilinear, culling);
+		RenderOverlays(overlays, co.overlayvao, sz, bilinear, culling);
 	}
 
 	while(glGetError() != GL_NO_ERROR)
